@@ -1,0 +1,38 @@
+[project]
+name = "table-stats-tool"
+version = "0.1.0"
+description = "AI-assisted spreadsheet aggregation tool"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115.0,<1.0.0",
+  "httpx>=0.28.0,<1.0.0",
+  "openpyxl>=3.1.0,<4.0.0",
+  "python-multipart>=0.0.9,<1.0.0",
+  "uvicorn>=0.34.0,<1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3.0,<9.0.0",
+]
+build = [
+  "pyinstaller>=6.0.0,<7.0.0",
+]
+
+[project.scripts]
+table-stats-tool = "table_stats_tool.desktop:main"
+
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

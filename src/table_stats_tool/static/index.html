@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>表格统计工具</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="page">
+    <section class="hero">
+      <div>
+        <p class="eyebrow">Spreadsheet Stats Copilot</p>
+        <h1>表格统计工具</h1>
+        <p class="lede">
+          上传 Excel 或 CSV，按向导一步步完成模板选择、字段映射、筛选分组、派生计算和执行前检查，
+          再导出新的统计结果。
+        </p>
+      </div>
+      <div class="hero-card">
+        <h2>推荐流程</h2>
+        <ol class="flow-list">
+          <li>上传数据文件</li>
+          <li>优先套用默认模板或历史模板</li>
+          <li>检查字段映射与计算规则</li>
+          <li>先做执行前检查，再导出结果</li>
+        </ol>
+        <p id="wizardStatus" class="muted">先上传一份表格，我们会引导你逐步完成配置。</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <h2>配置向导</h2>
+          <p class="muted">每一步只处理当前需要的配置，完成后再进入下一步。</p>
+        </div>
+      </div>
+
+      <div class="wizard-shell">
+        <ol id="stepper" class="stepper">
+          <li><button type="button" class="step-chip" data-step-target="upload">1. 上传数据</button></li>
+          <li><button type="button" class="step-chip" data-step-target="template">2. 默认模板</button></li>
+          <li><button type="button" class="step-chip" data-step-target="mapping">3. 字段映射</button></li>
+          <li><button type="button" class="step-chip" data-step-target="filters">4. 筛选与分组</button></li>
+          <li><button type="button" class="step-chip" data-step-target="calculations">5. 派生与聚合</button></li>
+          <li><button type="button" class="step-chip" data-step-target="validation">6. 执行前检查</button></li>
+        </ol>
+
+        <section class="wizard-step" data-step="upload">
+          <div class="grid">
+            <article class="panel inner-panel">
+              <h3>上传表格</h3>
+              <input id="fileInput" type="file" accept=".csv,.xlsx,.xlsm">
+              <button id="uploadButton">上传并预览</button>
+              <p id="uploadStatus" class="muted"></p>
+            </article>
+
+            <article class="panel inner-panel">
+              <h3>AI 设置</h3>
+              <label>Base URL<input id="baseUrlInput" placeholder="https://api.example.com/v1"></label>
+              <label>API Key<input id="apiKeyInput" type="password" placeholder="sk-..."></label>
+              <label>Model<input id="modelInput" placeholder="gpt-4.1-mini"></label>
+              <button id="saveSettingsButton">保存 AI 设置</button>
+              <p id="settingsStatus" class="muted"></p>
+            </article>
+          </div>
+
+          <article class="panel inner-panel">
+            <h3>数据预览</h3>
+            <div id="previewColumns" class="pill-row"></div>
+            <div class="table-wrap">
+              <table id="previewTable"></table>
+            </div>
+          </article>
+
+          <div class="step-actions">
+            <button type="button" class="ghost" data-go-step="template">下一步：选择模板</button>
+          </div>
+        </section>
+
+        <section class="wizard-step" data-step="template">
+          <div class="grid">
+            <article class="panel inner-panel">
+              <h3>默认模板与历史模板</h3>
+              <p class="muted">推荐先套用模板，再根据当前文件补齐不匹配的字段。</p>
+              <ul id="templateList" class="template-list"></ul>
+            </article>
+
+            <article class="panel inner-panel">
+              <h3>模板管理</h3>
+              <label>模板名称<input id="templateNameInput" placeholder="例如：已发货月度统计"></label>
+              <div class="button-row">
+                <button id="saveTemplateButton">另存为新模板</button>
+                <button id="refreshTemplatesButton" class="ghost">刷新模板列表</button>
+              </div>
+              <button id="blankTemplateButton" class="ghost">从空白规则开始</button>
+              <p class="muted">套用模板后会自动跳到字段映射步骤，并优先高亮待确认项。</p>
+            </article>
+          </div>
+
+          <div class="step-actions">
+            <button type="button" class="ghost" data-go-step="upload">上一步</button>
+            <button type="button" class="ghost" data-go-step="mapping">下一步：字段映射</button>
+          </div>
+        </section>
+
+        <section class="wizard-step" data-step="mapping">
+          <article class="panel inner-panel">
+            <div class="section-head">
+              <div>
+                <h3>字段映射</h3>
+                <p class="muted">确认每个业务字段对应到当前文件里的哪一列。未确认映射不会进入执行前检查。</p>
+              </div>
+              <button id="addMappingButton" class="ghost">新增字段映射</button>
+            </div>
+            <div id="mappingList" class="stack"></div>
+          </article>
+
+          <div class="step-actions">
+            <button type="button" class="ghost" data-go-step="template">上一步</button>
+            <button type="button" class="ghost" data-go-step="filters">下一步：筛选与分组</button>
+          </div>
+        </section>
+
+        <section class="wizard-step" data-step="filters">
+          <div class="grid">
+            <article class="panel inner-panel">
+              <div class="section-head">
+                <div>
+                  <h3>筛选条件</h3>
+                  <p class="muted">例如：订单状态 = 已发货。</p>
+                </div>
+                <button id="addFilterButton" class="ghost">新增筛选条件</button>
+              </div>
+              <div id="filterList" class="stack"></div>
+            </article>
+
+            <article class="panel inner-panel">
+              <div class="section-head">
+                <div>
+                  <h3>分组字段</h3>
+                  <p class="muted">例如：商家编码 + 商品。</p>
+                </div>
+                <button id="addGroupButton" class="ghost">新增分组字段</button>
+              </div>
+              <div id="groupByList" class="stack"></div>
+            </article>
+          </div>
+
+          <div class="step-actions">
+            <button type="button" class="ghost" data-go-step="mapping">上一步</button>
+            <button type="button" class="ghost" data-go-step="calculations">下一步：派生与聚合</button>
+          </div>
+        </section>
+
+        <section class="wizard-step" data-step="calculations">
+          <div class="grid">
+            <article class="panel inner-panel">
+              <div class="section-head">
+                <div>
+                  <h3>派生字段</h3>
+                  <p class="muted">支持文本提取数字、加减乘除等基础计算。</p>
+                </div>
+                <button id="addDerivedFieldButton" class="ghost">新增派生字段</button>
+              </div>
+              <div id="derivedFieldList" class="stack"></div>
+            </article>
+
+            <article class="panel inner-panel">
+              <div class="section-head">
+                <div>
+                  <h3>聚合指标</h3>
+                  <p class="muted">支持求和、计数、去重计数。</p>
+                </div>
+                <button id="addAggregationButton" class="ghost">新增聚合指标</button>
+              </div>
+              <div id="aggregationList" class="stack"></div>
+            </article>
+          </div>
+
+          <div class="step-actions">
+            <button type="button" class="ghost" data-go-step="filters">上一步</button>
+            <button type="button" class="ghost" data-go-step="validation">下一步：执行前检查</button>
+          </div>
+        </section>
+
+        <section class="wizard-step" data-step="validation">
+          <div class="button-row">
+            <button id="validateButton">执行前检查</button>
+            <button id="executeButton">执行并导出</button>
+          </div>
+          <p id="executeStatus" class="muted"></p>
+
+          <div class="validation-grid">
+            <article class="panel inner-panel">
+              <h3>阻断错误</h3>
+              <ul id="blockingIssues" class="issue-list"></ul>
+            </article>
+            <article class="panel inner-panel">
+              <h3>警告提示</h3>
+              <ul id="warningIssues" class="issue-list"></ul>
+            </article>
+          </div>
+
+          <div class="validation-grid">
+            <article class="panel inner-panel">
+              <h3>执行概况</h3>
+              <div id="validationStats" class="stats-grid"></div>
+            </article>
+            <article class="panel inner-panel">
+              <h3>结果预览</h3>
+              <div class="table-wrap">
+                <table id="validationSummaryTable"></table>
+              </div>
+            </article>
+          </div>
+
+          <div class="validation-grid">
+            <article class="panel inner-panel">
+              <h3>命中样例</h3>
+              <div class="table-wrap">
+                <table id="validationPreviewTable"></table>
+              </div>
+            </article>
+            <article class="panel inner-panel">
+              <h3>派生字段解释</h3>
+              <div class="table-wrap">
+                <table id="validationDerivedTable"></table>
+              </div>
+            </article>
+          </div>
+
+          <div class="step-actions">
+            <button type="button" class="ghost" data-go-step="calculations">上一步</button>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
