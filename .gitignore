@@ -6,3 +6,5 @@ build/
 *.pyc
 *.egg-info/
 data/
+tmp_*.json
+uvicorn-live*.log
