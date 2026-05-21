@@ -66,6 +66,8 @@ def build_default_templates() -> list[TemplateCreate]:
                             "type": "extract_number",
                             "field": "商品规格",
                             "value": None,
+                            "parser_profile": "spec_quantity",
+                            "target_unit": "双",
                         },
                         {
                             "type": "field",

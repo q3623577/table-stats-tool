@@ -3,6 +3,7 @@ from pathlib import Path
 import httpx
 
 from table_stats_tool.ai import OpenAICompatibleAiService
+from table_stats_tool.default_templates import build_default_templates
 from table_stats_tool.models import AiSettings
 from table_stats_tool.storage import LocalStorage
 
@@ -144,3 +145,57 @@ def test_openai_compatible_ai_service_preserves_arbitrary_custom_field_names(mon
     assert result.filters[0].field == "阶段状态"
     assert result.group_by == ["分组"]
     assert result.aggregations[0].field == "金额字段"
+
+
+def test_openai_compatible_ai_service_sets_spec_quantity_profile_for_sales_pairs(monkeypatch, tmp_path):
+    def fake_post(url, headers, json, timeout):
+        return FakeResponse(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "{"
+                                "\"natural_language_request\":\"统计已发货\","
+                                "\"field_mappings\":["
+                                "{\"logical_name\":\"product_spec\",\"source_column\":\"商品规格\",\"confidence\":1.0,\"confirmed\":true},"
+                                "{\"logical_name\":\"product_quantity\",\"source_column\":\"商品数量(件)\",\"confidence\":1.0,\"confirmed\":true}"
+                                "],"
+                                "\"filters\":[],"
+                                "\"group_by\":[],"
+                                "\"derived_fields\":["
+                                "{\"name\":\"sales_pairs\",\"operation\":\"multiply\",\"operands\":["
+                                "{\"type\":\"extract_number\",\"field\":\"product_spec\"},"
+                                "{\"type\":\"field\",\"field\":\"product_quantity\"}"
+                                "]}"
+                                "],"
+                                "\"aggregations\":[{\"name\":\"销售双数\",\"field\":\"sales_pairs\",\"operation\":\"sum\"}]"
+                                "}"
+                            )
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    storage = LocalStorage(Path(tmp_path))
+    storage.save_ai_settings(AiSettings(base_url="https://api.example.com", api_key="test-key", model="test-model"))
+
+    service = OpenAICompatibleAiService(storage)
+    result = service.generate_rule("统计已发货", ["商品规格", "商品数量(件)"], [{"商品规格": "2双+3双", "商品数量(件)": 1}])
+
+    operand = result.derived_fields[0].operands[0]
+    assert operand.field == "商品规格"
+    assert operand.parser_profile == "spec_quantity"
+    assert operand.target_unit == "双"
+
+
+def test_default_template_uses_spec_quantity_parser_for_pair_count():
+    template = build_default_templates()[0]
+    operand = template.derived_fields[0].operands[0]
+
+    assert operand.field == "商品规格"
+    assert operand.parser_profile == "spec_quantity"
+    assert operand.target_unit == "双"

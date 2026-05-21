@@ -228,3 +228,116 @@ def test_validate_rule_explains_all_operands_in_one_derived_row():
     assert report.derived_field_samples[0]["提取方式"] == "规格文本: 数量单位；数量值: 原始字段"
     assert report.derived_field_samples[0]["计算表达式"] == "12 × 3"
     assert report.derived_field_samples[0]["计算结果"] == 36
+
+
+def test_execute_rule_supports_compound_pair_sum_for_spec_quantity_profile():
+    data = [
+        {"规格文本": "2双+3双+4双", "数量值": 2, "分组": "A"},
+        {"规格文本": "二双+三双+四双", "数量值": 1, "分组": "A"},
+    ]
+    rule = ConfirmedRule(
+        natural_language_request="测试复合双数求和",
+        field_mappings=[
+            FieldMapping(logical_name="规格文本", source_column="规格文本", confidence=1.0, confirmed=True),
+            FieldMapping(logical_name="数量值", source_column="数量值", confidence=1.0, confirmed=True),
+            FieldMapping(logical_name="分组", source_column="分组", confidence=1.0, confirmed=True),
+        ],
+        filters=[],
+        group_by=["分组"],
+        derived_fields=[
+            DerivedField(
+                name="双数",
+                operation="multiply",
+                operands=[
+                    {"type": "extract_number", "field": "规格文本", "parser_profile": "spec_quantity", "target_unit": "双"},
+                    {"type": "field", "field": "数量值"},
+                ],
+            )
+        ],
+        aggregations=[AggregationMetric(name="双数", field="双数", operation="sum")],
+        requires_confirmation=False,
+    )
+
+    result = execute_rule(data, rule)
+
+    assert result.summary_rows == [{"分组": "A", "双数": 27}]
+
+
+def test_validate_rule_reports_low_confidence_spec_parse_issue_for_weak_pair_format():
+    data = [{"规格文本": "2*双", "数量值": 3, "分组": "A"}]
+    rule = ConfirmedRule(
+        natural_language_request="测试低置信双数提取",
+        field_mappings=[
+            FieldMapping(logical_name="规格文本", source_column="规格文本", confidence=1.0, confirmed=True),
+            FieldMapping(logical_name="数量值", source_column="数量值", confidence=1.0, confirmed=True),
+            FieldMapping(logical_name="分组", source_column="分组", confidence=1.0, confirmed=True),
+        ],
+        filters=[],
+        group_by=["分组"],
+        derived_fields=[
+            DerivedField(
+                name="双数",
+                operation="multiply",
+                operands=[
+                    {"type": "extract_number", "field": "规格文本", "parser_profile": "spec_quantity", "target_unit": "双"},
+                    {"type": "field", "field": "数量值"},
+                ],
+            )
+        ],
+        aggregations=[AggregationMetric(name="双数", field="双数", operation="sum")],
+        requires_confirmation=False,
+    )
+
+    report = validate_rule(data, rule)
+
+    assert report.summary_preview == [{"分组": "A", "双数": 6}]
+    assert any("低置信" in warning for warning in report.warnings)
+    assert [issue.model_dump() for issue in report.spec_parse_issues] == [
+        {
+            "raw_text": "2*双",
+            "normalized_text": "2*双",
+            "target_unit": "双",
+            "resolved_value": 2,
+            "confidence": "low",
+            "method": "weak_unit",
+            "occurrence_count": 1,
+            "sample_rows": [{"规格文本": "2*双", "数量值": 3, "分组": "A"}],
+            "ai_suggestion": None,
+            "ai_status": "not_attempted",
+            "ai_message": None,
+            "requires_confirmation": True,
+        }
+    ]
+
+
+def test_validate_rule_reports_unresolved_pair_format_without_guessing_high_confidence():
+    data = [{"规格文本": "双2", "数量值": 3, "分组": "A"}]
+    rule = ConfirmedRule(
+        natural_language_request="测试乱序双数格式",
+        field_mappings=[
+            FieldMapping(logical_name="规格文本", source_column="规格文本", confidence=1.0, confirmed=True),
+            FieldMapping(logical_name="数量值", source_column="数量值", confidence=1.0, confirmed=True),
+            FieldMapping(logical_name="分组", source_column="分组", confidence=1.0, confirmed=True),
+        ],
+        filters=[],
+        group_by=["分组"],
+        derived_fields=[
+            DerivedField(
+                name="双数",
+                operation="multiply",
+                operands=[
+                    {"type": "extract_number", "field": "规格文本", "parser_profile": "spec_quantity", "target_unit": "双"},
+                    {"type": "field", "field": "数量值"},
+                ],
+            )
+        ],
+        aggregations=[AggregationMetric(name="双数", field="双数", operation="sum")],
+        requires_confirmation=False,
+    )
+
+    report = validate_rule(data, rule)
+
+    assert report.summary_preview == [{"分组": "A", "双数": 0}]
+    assert report.spec_parse_issues[0].confidence == "none"
+    assert report.spec_parse_issues[0].method == "unresolved"
+    assert report.derived_field_samples[0]["提取方式"] == "规格文本: 未识别；数量值: 原始字段"

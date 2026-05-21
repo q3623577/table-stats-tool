@@ -20,14 +20,23 @@ def read_spreadsheet_bytes(filename: str, payload: bytes) -> tuple[list[str], li
     raise ValueError("仅支持 CSV 或 Excel 文件")
 
 
-def export_result_workbook(result: AggregationResult) -> bytes:
+def export_result_workbook(result: AggregationResult, export_mode: str = "summary_only") -> bytes:
     workbook = Workbook()
-    summary_sheet = workbook.active
-    summary_sheet.title = "统计结果"
-    _write_sheet(summary_sheet, result.summary_rows)
+    primary_sheet = workbook.active
 
-    validation_sheet = workbook.create_sheet("校验明细")
-    _write_sheet(validation_sheet, result.validation_rows)
+    if export_mode == "extract_only":
+        primary_sheet.title = "字段提取表"
+        _write_sheet(primary_sheet, result.extract_rows)
+    else:
+        primary_sheet.title = "统计结果"
+        _write_sheet(primary_sheet, result.summary_rows)
+
+        validation_sheet = workbook.create_sheet("校验明细")
+        _write_sheet(validation_sheet, result.validation_rows)
+
+        if export_mode == "summary_with_extract":
+            extract_sheet = workbook.create_sheet("字段提取表")
+            _write_sheet(extract_sheet, result.extract_rows)
 
     explanation_sheet = workbook.create_sheet("规则校验")
     _write_stats_sheet(explanation_sheet, result.stats)

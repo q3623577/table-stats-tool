@@ -3,8 +3,11 @@ __pycache__/
 .venv/
 dist/
 build/
+windows/seed_data/
 *.pyc
 *.egg-info/
 data/
 tmp_*.json
+tmp_test_data_plan*/
+.codex-bg-server*
 uvicorn-live*.log

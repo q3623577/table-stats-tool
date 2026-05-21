@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --bg: #f4efe6;
   --ink: #1f2a21;
   --muted: #5f675e;
@@ -251,6 +251,12 @@ button.ghost,
   max-width: 100%;
 }
 
+.table-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -411,10 +417,367 @@ td {
   color: var(--warning);
 }
 
+.spec-issue-card {
+  display: grid;
+  gap: 10px;
+}
+
+.spec-issue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.spec-issue-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+}
+
+.spec-issue-select input {
+  width: auto;
+  margin: 0;
+}
+
+.issue-meta {
+  display: grid;
+  gap: 4px;
+}
+
+.issue-meta strong {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.issue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.spec-issue-toolbar {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.spec-issue-toolbar-actions {
+  margin-top: 0;
+}
+
+.manual-value-input {
+  margin-top: 0;
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.extract-template-panel {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.extract-template-grid {
+  grid-template-columns: 1.2fr 1fr auto;
+}
+
+.extract-template-actions {
+  justify-content: flex-start;
+}
+
+.extract-column-editor {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.extract-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.extract-editor-grid--single {
+  grid-template-columns: 1fr;
+}
+
+.extract-pane {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.extract-pane-header {
+  display: grid;
+  gap: 6px;
+}
+
+.extract-pane-header h4 {
+  margin: 0;
+}
+
+.extract-field-pool,
+.selected-extract-fields {
+  display: grid;
+  gap: 10px;
+}
+
+.selected-extract-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-content: start;
+}
+
+.extract-column-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.extract-column-card {
+  grid-template-columns: 1fr;
+  gap: 12px;
+  align-content: start;
+}
+
+.extract-column-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  max-width: 100%;
+  min-height: 42px;
+  padding: 6px 10px;
+  border-radius: 999px;
+}
+
+.extract-chip-drag {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.extract-chip-drag:hover {
+  background: transparent;
+  transform: none;
+}
+
+.extract-chip-body {
+  min-width: 0;
+  cursor: text;
+}
+
+.extract-chip-label {
+  display: inline-block;
+  max-width: 180px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.extract-chip-input {
+  width: 120px;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 999px;
+}
+
+.extract-chip-remove {
+  min-width: 32px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.extract-chip-input {
+  margin-top: 0;
+}
+
+.extract-column-card-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.extract-column-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.extract-column-card-title {
+  display: grid;
+  gap: 6px;
+}
+
+.extract-column-row.is-missing {
+  border-color: rgba(195, 52, 52, 0.28);
+}
+
+.extract-column-row.is-new {
+  border-color: rgba(193, 123, 0, 0.28);
+}
+
+.extract-column-drag {
+  cursor: grab;
+  user-select: none;
+  color: var(--muted);
+  font-size: 18px;
+}
+
+.extract-column-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.extract-column-toggle input {
+  width: auto;
+  margin: 0;
+}
+
+.extract-column-meta {
+  display: grid;
+  gap: 4px;
+}
+
+.extract-column-title-input {
+  margin-top: 0;
+}
+
+.extract-column-status {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.extract-column-pool-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.extract-column-pool-row.is-missing {
+  border-color: rgba(195, 52, 52, 0.28);
+}
+
+.extract-column-pool-row.is-new {
+  border-color: rgba(193, 123, 0, 0.28);
+}
+
+.extract-column-pool-meta {
+  display: grid;
+  gap: 4px;
+}
+
+.extract-column-name {
+  font-weight: 600;
+}
+
+.extract-column-remove {
+  width: auto;
+  margin-top: 0;
+  padding: 8px 12px;
+}
+
+.scroll-panel {
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.spec-issue-scroll.scroll-panel {
+  max-height: 420px;
+}
+
+.collapsible-section {
+  overflow: hidden;
+}
+
+.collapsible-section summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.17em;
+  font-weight: 700;
+}
+
+.collapsible-section summary::-webkit-details-marker {
+  display: none;
+}
+
+.collapsible-section summary::after {
+  content: "展开";
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.collapsible-section[open] summary::after {
+  content: "收起";
+}
+
+.collapsible-body {
+  margin-top: 16px;
+}
+
+.choice-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.choice-item input {
+  width: auto;
+  margin: 0;
+}
+
+.pill-block {
+  margin-top: 14px;
 }
 
 .stat-card {
@@ -451,6 +814,16 @@ td {
   .editor-inline,
   .operand-row,
   .stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .extract-template-grid,
+  .extract-editor-grid,
+  .extract-column-pool-row {
+    grid-template-columns: 1fr;
+  }
+
+  .selected-extract-fields {
     grid-template-columns: 1fr;
   }
 }

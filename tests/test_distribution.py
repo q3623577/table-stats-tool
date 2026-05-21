@@ -72,3 +72,10 @@ def test_windows_packaging_artifacts_exist():
     assert (repo_root / "windows" / "table_stats_tool_launcher.py").exists()
     assert (repo_root / "windows" / "table_stats_tool.spec").exists()
     assert (repo_root / "windows" / "installer.iss").exists()
+
+
+def test_windows_packaging_script_stages_extract_templates_and_settings():
+    script_text = (Path(__file__).resolve().parents[1] / "windows" / "build_installer.ps1").read_text(encoding="utf-8")
+
+    assert "extract_templates" in script_text
+    assert "extract_template_settings.json" in script_text

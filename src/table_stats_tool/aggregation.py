@@ -9,11 +9,22 @@ from table_stats_tool.models import (
     AggregationMetric,
     ConfirmedRule,
     DerivedField,
+    ExtractColumnConfig,
+    ExtractColumnState,
     FieldMapping,
     FilterCondition,
     OperandSpec,
+    RuleExecutionRequest,
+    SpecRulePack,
     RuleValidationResponse,
+    SpecMemoryEntry,
+    SpecParseIssue,
     ValidationStats,
+)
+from table_stats_tool.spec_parsing import (
+    SpecQuantityParseResult,
+    build_spec_memory_key,
+    parse_spec_quantity,
 )
 
 
@@ -21,8 +32,16 @@ from table_stats_tool.models import (
 class AggregationResult:
     summary_rows: list[dict[str, Any]]
     validation_rows: list[dict[str, Any]]
+    extract_rows: list[dict[str, Any]]
+    extract_fields: list[str]
     explanation_rows: list[dict[str, Any]]
     stats: dict[str, Any]
+
+
+@dataclass
+class RuleEvaluation:
+    validation_report: RuleValidationResponse
+    aggregation_result: AggregationResult
 
 
 @dataclass
@@ -33,53 +52,107 @@ class _ResolvedOperand:
     method: str | None = None
     raw_value: Any = None
     success: bool | None = None
+    spec_parse_result: SpecQuantityParseResult | None = None
+
+
+@dataclass
+class _SpecParseIssueAccumulator:
+    raw_text: str
+    normalized_text: str
+    target_unit: str
+    resolved_value: Decimal
+    confidence: str
+    method: str
+    occurrence_count: int
+    sample_rows: list[dict[str, Any]]
 
 
 @dataclass
 class _RuleExecutionArtifacts:
     summary_rows: list[dict[str, Any]]
     validation_rows: list[dict[str, Any]]
+    all_source_rows: list[dict[str, Any]]
+    all_logical_rows: list[dict[str, Any]]
+    matched_source_rows: list[dict[str, Any]]
+    matched_logical_rows: list[dict[str, Any]]
     derived_samples: list[dict[str, Any]]
     explanation_rows: list[dict[str, Any]]
     stats: dict[str, Any]
     referenced_missing_fields: set[str]
+    available_fields: list[str]
+    source_columns: list[str]
+    spec_parse_issues: list[SpecParseIssue]
 
 
-def execute_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> AggregationResult:
-    report = validate_rule(rows, rule)
-    if report.blocking_errors:
-        raise ValueError("; ".join(report.blocking_errors))
-
-    artifacts = _materialize_rule(rows, rule)
-    return AggregationResult(
-        summary_rows=artifacts.summary_rows,
-        validation_rows=artifacts.validation_rows,
-        explanation_rows=artifacts.explanation_rows,
-        stats=artifacts.stats,
-    )
+def execute_rule(
+    rows: list[dict[str, Any]],
+    rule: RuleExecutionRequest,
+    spec_memory: dict[str, SpecMemoryEntry] | None = None,
+    spec_rule_pack: SpecRulePack | None = None,
+) -> AggregationResult:
+    evaluation = evaluate_rule(rows, rule, spec_memory=spec_memory, spec_rule_pack=spec_rule_pack)
+    if evaluation.validation_report.blocking_errors:
+        raise ValueError("; ".join(evaluation.validation_report.blocking_errors))
+    return evaluation.aggregation_result
 
 
-def validate_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> RuleValidationResponse:
+def validate_rule(
+    rows: list[dict[str, Any]],
+    rule: RuleExecutionRequest,
+    spec_memory: dict[str, SpecMemoryEntry] | None = None,
+    spec_rule_pack: SpecRulePack | None = None,
+) -> RuleValidationResponse:
+    return evaluate_rule(rows, rule, spec_memory=spec_memory, spec_rule_pack=spec_rule_pack).validation_report
+
+
+def evaluate_rule(
+    rows: list[dict[str, Any]],
+    rule: ConfirmedRule | RuleExecutionRequest,
+    spec_memory: dict[str, SpecMemoryEntry] | None = None,
+    spec_rule_pack: SpecRulePack | None = None,
+) -> RuleEvaluation:
+    request = _coerce_execution_request(rule)
     blocking_errors: list[str] = []
     warnings: list[str] = []
 
-    unconfirmed = [mapping.logical_name for mapping in rule.field_mappings if not mapping.confirmed]
+    unconfirmed = [mapping.logical_name for mapping in request.field_mappings if not mapping.confirmed]
     if unconfirmed:
         blocking_errors.append(f"以下字段映射尚未确认：{', '.join(unconfirmed)}")
 
-    missing_source_columns = _find_missing_source_columns(rows, rule.field_mappings)
+    missing_source_columns = _find_missing_source_columns(rows, request.field_mappings)
     for source_column in missing_source_columns:
         blocking_errors.append(f"源字段不存在：{source_column}")
 
-    artifacts = _materialize_rule(rows, rule)
+    artifacts = _materialize_rule(rows, request, spec_memory=spec_memory or {}, spec_rule_pack=spec_rule_pack)
 
     for field_name in sorted(artifacts.referenced_missing_fields):
         blocking_errors.append(f"聚合字段未映射：{field_name}")
 
+    extract_plan = _build_extract_plan(
+        request,
+        artifacts.available_fields,
+        artifacts.source_columns,
+        request.extra_extract_fields,
+    )
+    if extract_plan["unknown_extra_fields"]:
+        blocking_errors.append(f"不存在的补充字段：{', '.join(extract_plan['unknown_extra_fields'])}")
+
+    if request.export_mode in {"summary_only", "summary_with_extract"}:
+        if not request.group_by:
+            blocking_errors.append("统计导出至少需要一个分组字段。")
+        if not request.aggregations:
+            blocking_errors.append("统计导出至少需要一个聚合指标。")
+
+    if request.export_mode in {"extract_only", "summary_with_extract"} and not extract_plan["extract_field_names"]:
+        blocking_errors.append("当前规则没有可导出的提取字段，请先配置涉及字段或补充字段。")
+
+    if request.extract_row_scope == "all_rows" and not request.filters:
+        warnings.append("当前提取表将导出全部原始行。")
+
     if artifacts.stats["matched_rows"] == 0:
         warnings.append("筛选后没有命中任何数据，请检查筛选条件。")
 
-    if artifacts.stats["group_count"] <= 1 and artifacts.stats["matched_rows"] > 0:
+    if request.export_mode in {"summary_only", "summary_with_extract"} and artifacts.stats["group_count"] <= 1 and artifacts.stats["matched_rows"] > 0:
         warnings.append("当前结果只有 1 个分组，请确认分组字段是否合理。")
 
     attempts = artifacts.stats["extract_number_attempts"]
@@ -87,32 +160,352 @@ def validate_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> RuleValida
     if attempts > 0 and failures / attempts >= 0.4:
         warnings.append(f"提取数字成功率较低：{attempts - failures}/{attempts} 成功。")
 
-    for metric in rule.aggregations:
-        if metric.operation.strip().lower() == "sum":
+    if artifacts.spec_parse_issues:
+        warnings.append(f"规格数量解析存在 {len(artifacts.spec_parse_issues)} 条低置信或未识别项，请在执行前检查中确认。")
+
+    for metric in request.aggregations:
+        if request.export_mode in {"summary_only", "summary_with_extract"} and metric.operation.strip().lower() == "sum":
             values = [row.get(metric.name, 0) for row in artifacts.summary_rows]
             if artifacts.stats["matched_rows"] > 0 and all(_to_decimal(value) == 0 for value in values):
                 warnings.append(f"聚合结果“{metric.name}”全部为 0，请检查字段映射或计算规则。")
 
-    return RuleValidationResponse(
+    extract_rows = _build_extract_rows(
+        artifacts,
+        request.extract_row_scope,
+        extract_plan["extract_columns"],
+    )
+
+    validation_report = RuleValidationResponse(
         blocking_errors=blocking_errors,
         warnings=warnings,
         preview_rows=[row for row in artifacts.validation_rows if row.get("__matched__")][:5] if not blocking_errors else [],
         derived_field_samples=artifacts.derived_samples[:8],
-        summary_preview=artifacts.summary_rows[:5] if not blocking_errors else [],
+        summary_preview=artifacts.summary_rows[:5] if not blocking_errors and request.export_mode in {"summary_only", "summary_with_extract"} else [],
+        extract_preview_rows=extract_rows[:5] if not blocking_errors else [],
+        extract_field_names=extract_plan["extract_field_names"],
+        extract_columns=extract_plan["extract_columns"],
+        extract_total_rows=len(extract_rows),
+        extract_template_id=request.extract_template_id,
+        extract_template_messages=extract_plan["messages"],
+        spec_parse_issues=artifacts.spec_parse_issues,
         stats=ValidationStats.model_validate(artifacts.stats),
+        preview_total_count=artifacts.stats["matched_rows"],
+        summary_total_count=artifacts.stats["group_count"] if request.export_mode in {"summary_only", "summary_with_extract"} else 0,
+        derived_sample_total_count=len(artifacts.derived_samples),
+    )
+    aggregation_result = AggregationResult(
+        summary_rows=artifacts.summary_rows,
+        validation_rows=artifacts.validation_rows,
+        extract_rows=extract_rows,
+        extract_fields=extract_plan["extract_field_names"],
+        explanation_rows=artifacts.explanation_rows,
+        stats=artifacts.stats,
+    )
+    return RuleEvaluation(validation_report=validation_report, aggregation_result=aggregation_result)
+
+
+def _coerce_execution_request(rule: ConfirmedRule | RuleExecutionRequest) -> RuleExecutionRequest:
+    if isinstance(rule, RuleExecutionRequest):
+        return rule
+    return RuleExecutionRequest.model_validate(rule.model_dump())
+
+
+def _build_extract_plan(
+    rule: RuleExecutionRequest,
+    available_fields: list[str],
+    source_columns: list[str],
+    extra_extract_fields: list[str],
+) -> dict[str, Any]:
+    derived_names = {field.name for field in rule.derived_fields if field.name}
+    logical_names = {mapping.logical_name for mapping in rule.field_mappings if mapping.logical_name}
+    auto_candidates = _build_auto_extract_candidates(rule, available_fields)
+    catalog = _build_extract_column_catalog(logical_names, derived_names, available_fields, source_columns)
+    unknown_extra_fields: list[str] = []
+    messages: list[str] = []
+
+    if rule.extract_column_configs:
+        configured_columns: list[ExtractColumnState] = []
+        used_keys: set[tuple[str, str]] = set()
+
+        for index, config in enumerate(sorted(rule.extract_column_configs, key=lambda item: (item.order, item.display_name, item.field_key))):
+            key = (config.field_kind, config.field_key)
+            catalog_item = catalog.get(key)
+            source_status = catalog_item.source_status if catalog_item else "missing"
+            display_name = config.display_name or config.field_key
+            configured_columns.append(
+                ExtractColumnState(
+                    field_key=config.field_key,
+                    field_kind=config.field_kind,
+                    display_name=display_name,
+                    enabled=config.enabled,
+                    order=index,
+                    source_status=source_status,
+                )
+            )
+            used_keys.add(key)
+
+        next_order = len(configured_columns)
+        appended_columns = 0
+        for candidate in auto_candidates:
+            key = (candidate.field_kind, candidate.field_key)
+            if key in used_keys:
+                continue
+            configured_columns.append(
+                candidate.model_copy(
+                    update={
+                        "order": next_order,
+                        "source_status": "new_untemplated",
+                    }
+                )
+            )
+            next_order += 1
+            appended_columns += 1
+
+        missing_columns = sum(1 for column in configured_columns if column.source_status == "missing")
+        if missing_columns:
+            messages.append(f"模板中有 {missing_columns} 列在当前规则或文件中不存在，已跳过。")
+        if appended_columns:
+            messages.append(f"当前规则新增 {appended_columns} 列未被模板覆盖，已自动追加到末尾。")
+
+        enabled_columns = [column for column in configured_columns if column.enabled and column.source_status != "missing"]
+        return {
+            "extract_columns": configured_columns,
+            "extract_field_names": [column.display_name for column in enabled_columns],
+            "unknown_extra_fields": unknown_extra_fields,
+            "messages": messages,
+        }
+
+    source_fields: list[str] = []
+    derived_fields: list[str] = []
+
+    def append_unique(target: list[str], field_name: str | None) -> None:
+        if field_name and field_name not in target:
+            target.append(field_name)
+
+    for condition in rule.filters:
+        target = derived_fields if condition.field in derived_names else source_fields
+        append_unique(target, condition.field)
+
+    for group_name in rule.group_by:
+        target = derived_fields if group_name in derived_names else source_fields
+        append_unique(target, group_name)
+
+    for metric in rule.aggregations:
+        target = derived_fields if metric.field in derived_names else source_fields
+        append_unique(target, metric.field)
+
+    for derived_field in rule.derived_fields:
+        for operand in derived_field.operands:
+            if operand.type in {"field", "extract_number"}:
+                target = derived_fields if operand.field in derived_names else source_fields
+                append_unique(target, operand.field)
+        append_unique(derived_fields, derived_field.name)
+
+    extract_fields: list[str] = []
+    available = set(available_fields)
+    extract_fields.extend(field_name for field_name in source_fields if field_name in available)
+    extract_fields.extend(field_name for field_name in derived_fields if field_name in available and field_name not in extract_fields)
+
+    for field_name in extra_extract_fields:
+        config = _infer_extract_column_config(field_name, logical_names, derived_names, source_columns)
+        if not _is_extract_column_available(config, available_fields, source_columns):
+            append_unique(unknown_extra_fields, field_name)
+            continue
+        append_unique(extract_fields, field_name)
+
+    extract_columns = [
+        ExtractColumnState(
+            field_key=field_name,
+            field_kind=_infer_field_kind(field_name, logical_names, derived_names, source_columns),
+            display_name=field_name,
+            enabled=True,
+            order=index,
+            source_status="available",
+        )
+        for index, field_name in enumerate(extract_fields)
+    ]
+    return {
+        "extract_columns": extract_columns,
+        "extract_field_names": [column.display_name for column in extract_columns],
+        "unknown_extra_fields": unknown_extra_fields,
+        "messages": messages,
+    }
+
+
+def _build_extract_rows(
+    artifacts: _RuleExecutionArtifacts,
+    row_scope: str,
+    extract_columns: list[ExtractColumnState],
+) -> list[dict[str, Any]]:
+    enabled_columns = [column for column in extract_columns if column.enabled and column.source_status != "missing"]
+    if not enabled_columns:
+        return []
+
+    source_rows = artifacts.all_source_rows if row_scope == "all_rows" else artifacts.matched_source_rows
+    logical_rows = artifacts.all_logical_rows if row_scope == "all_rows" else artifacts.matched_logical_rows
+    rows = []
+    for source_row, logical_row in zip(source_rows, logical_rows):
+        extract_row = {}
+        for column in enabled_columns:
+            extract_row[column.display_name] = _resolve_extract_column_value(source_row, logical_row, column)
+        rows.append(extract_row)
+    return _serialize_rows_for_output(rows)
+
+
+def _build_auto_extract_candidates(rule: RuleExecutionRequest, available_fields: list[str]) -> list[ExtractColumnState]:
+    derived_names = {field.name for field in rule.derived_fields if field.name}
+    logical_names = {mapping.logical_name for mapping in rule.field_mappings if mapping.logical_name}
+    source_fields: list[str] = []
+    derived_fields: list[str] = []
+
+    def append_unique(target: list[str], field_name: str | None) -> None:
+        if field_name and field_name not in target:
+            target.append(field_name)
+
+    for condition in rule.filters:
+        target = derived_fields if condition.field in derived_names else source_fields
+        append_unique(target, condition.field)
+    for group_name in rule.group_by:
+        target = derived_fields if group_name in derived_names else source_fields
+        append_unique(target, group_name)
+    for metric in rule.aggregations:
+        target = derived_fields if metric.field in derived_names else source_fields
+        append_unique(target, metric.field)
+    for derived_field in rule.derived_fields:
+        for operand in derived_field.operands:
+            if operand.type in {"field", "extract_number"}:
+                target = derived_fields if operand.field in derived_names else source_fields
+                append_unique(target, operand.field)
+        append_unique(derived_fields, derived_field.name)
+
+    fields = [field_name for field_name in source_fields if field_name in available_fields]
+    fields.extend(field_name for field_name in derived_fields if field_name in available_fields and field_name not in fields)
+    return [
+        ExtractColumnState(
+            field_key=field_name,
+            field_kind=_infer_field_kind(field_name, logical_names, derived_names, []),
+            display_name=field_name,
+            enabled=True,
+            order=index,
+            source_status="available",
+        )
+        for index, field_name in enumerate(fields)
+    ]
+
+
+def _build_extract_column_catalog(
+    logical_names: set[str],
+    derived_names: set[str],
+    available_fields: list[str],
+    source_columns: list[str],
+) -> dict[tuple[str, str], ExtractColumnState]:
+    available = set(available_fields)
+    catalog: dict[tuple[str, str], ExtractColumnState] = {}
+
+    for field_name in sorted(source_columns):
+        catalog[("source_column", field_name)] = ExtractColumnState(
+            field_key=field_name,
+            field_kind="source_column",
+            display_name=field_name,
+            enabled=True,
+            order=0,
+            source_status="available",
+        )
+
+    for field_name in sorted(logical_names):
+        catalog[("logical_field", field_name)] = ExtractColumnState(
+            field_key=field_name,
+            field_kind="logical_field",
+            display_name=field_name,
+            enabled=True,
+            order=0,
+            source_status="available" if field_name in available else "missing",
+        )
+
+    for field_name in sorted(derived_names):
+        catalog[("derived_field", field_name)] = ExtractColumnState(
+            field_key=field_name,
+            field_kind="derived_field",
+            display_name=field_name,
+            enabled=True,
+            order=0,
+            source_status="available" if field_name in available else "missing",
+        )
+
+    return catalog
+
+
+def _infer_extract_column_config(
+    field_name: str,
+    logical_names: set[str],
+    derived_names: set[str],
+    source_columns: list[str],
+) -> ExtractColumnConfig:
+    return ExtractColumnConfig(
+        field_key=field_name,
+        field_kind=_infer_field_kind(field_name, logical_names, derived_names, source_columns),
+        display_name=field_name,
+        enabled=True,
+        order=0,
     )
 
 
-def _materialize_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> _RuleExecutionArtifacts:
+def _infer_field_kind(
+    field_name: str,
+    logical_names: set[str],
+    derived_names: set[str],
+    source_columns: list[str],
+) -> str:
+    if field_name in derived_names:
+        return "derived_field"
+    if field_name in logical_names:
+        return "logical_field"
+    if field_name in source_columns:
+        return "source_column"
+    return "logical_field"
+
+
+def _is_extract_column_available(
+    config: ExtractColumnConfig,
+    available_fields: list[str],
+    source_columns: list[str],
+) -> bool:
+    if config.field_kind == "source_column":
+        return config.field_key in source_columns
+    return config.field_key in set(available_fields)
+
+
+def _resolve_extract_column_value(
+    source_row: dict[str, Any],
+    logical_row: dict[str, Any],
+    column: ExtractColumnState,
+) -> Any:
+    if column.field_kind == "source_column":
+        return source_row.get(column.field_key)
+    return logical_row.get(column.field_key)
+
+
+def _materialize_rule(
+    rows: list[dict[str, Any]],
+    rule: ConfirmedRule,
+    spec_memory: dict[str, SpecMemoryEntry],
+    spec_rule_pack: SpecRulePack | None,
+) -> _RuleExecutionArtifacts:
     mapping_by_logical = {mapping.logical_name: mapping.source_column for mapping in rule.field_mappings if mapping.source_column}
     known_fields = set(mapping_by_logical)
     referenced_missing_fields = _find_missing_referenced_fields(rule, known_fields)
 
     validation_rows: list[dict[str, Any]] = []
+    all_source_rows: list[dict[str, Any]] = []
+    all_logical_rows: list[dict[str, Any]] = []
+    matched_source_rows: list[dict[str, Any]] = []
+    matched_logical_rows: list[dict[str, Any]] = []
     derived_samples: list[dict[str, Any]] = []
     explanation_rows: list[dict[str, Any]] = []
     grouped: dict[tuple[Any, ...], dict[str, Any]] = {}
     distinct_trackers: dict[tuple[tuple[Any, ...], str], set[Any]] = {}
+    available_fields: set[str] = set()
+    spec_issue_accumulators: dict[tuple[str, str], _SpecParseIssueAccumulator] = {}
     extract_attempts = 0
     extract_failures = 0
     matched_rows = 0
@@ -122,7 +515,7 @@ def _materialize_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> _RuleE
         row_explanations: list[dict[str, Any]] = []
 
         for derived_field in rule.derived_fields:
-            value, explanation, resolved_operands = _evaluate_derived_field(logical_row, derived_field)
+            value, explanation, resolved_operands = _evaluate_derived_field(logical_row, derived_field, spec_memory, spec_rule_pack)
             logical_row[derived_field.name] = value
             row_explanations.extend(explanation)
             for operand in resolved_operands:
@@ -130,7 +523,11 @@ def _materialize_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> _RuleE
                     extract_attempts += 1
                     if not operand.success:
                         extract_failures += 1
+                    _record_spec_parse_issue(spec_issue_accumulators, operand, row)
 
+        available_fields.update(logical_row.keys())
+        all_source_rows.append(dict(row))
+        all_logical_rows.append(dict(logical_row))
         matched = all(_matches_filter(logical_row, condition) for condition in rule.filters)
         validation_rows.append(_build_validation_row(row, logical_row, matched))
         explanation_rows.extend(row_explanations)
@@ -142,6 +539,8 @@ def _materialize_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> _RuleE
             continue
 
         matched_rows += 1
+        matched_source_rows.append(dict(row))
+        matched_logical_rows.append(dict(logical_row))
         group_key = tuple(logical_row.get(field) for field in rule.group_by)
         group_record = grouped.setdefault(group_key, {field: logical_row.get(field) for field in rule.group_by})
 
@@ -155,6 +554,10 @@ def _materialize_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> _RuleE
     return _RuleExecutionArtifacts(
         summary_rows=summary_rows,
         validation_rows=_serialize_rows_for_output(validation_rows),
+        all_source_rows=all_source_rows,
+        all_logical_rows=all_logical_rows,
+        matched_source_rows=matched_source_rows,
+        matched_logical_rows=matched_logical_rows,
         derived_samples=_serialize_rows_for_output(derived_samples),
         explanation_rows=_serialize_rows_for_output(
             explanation_rows or _build_stats_only_explanations(total_rows, matched_rows, extract_attempts, extract_failures, len(summary_rows))
@@ -168,7 +571,59 @@ def _materialize_rule(rows: list[dict[str, Any]], rule: ConfirmedRule) -> _RuleE
             "extract_number_failures": extract_failures,
         },
         referenced_missing_fields=referenced_missing_fields,
+        available_fields=sorted(available_fields),
+        source_columns=list(rows[0].keys()) if rows else [],
+        spec_parse_issues=_build_spec_parse_issues(spec_issue_accumulators),
     )
+
+
+def _record_spec_parse_issue(
+    accumulators: dict[tuple[str, str], _SpecParseIssueAccumulator],
+    operand: _ResolvedOperand,
+    row: dict[str, Any],
+) -> None:
+    result = operand.spec_parse_result
+    if result is None or result.confidence not in {"low", "none"}:
+        return
+
+    key = (result.normalized_text, result.target_unit)
+    if key not in accumulators:
+        accumulators[key] = _SpecParseIssueAccumulator(
+            raw_text=result.raw_text,
+            normalized_text=result.normalized_text,
+            target_unit=result.target_unit,
+            resolved_value=result.value,
+            confidence=result.confidence,
+            method=result.method,
+            occurrence_count=0,
+            sample_rows=[],
+        )
+
+    accumulator = accumulators[key]
+    accumulator.occurrence_count += 1
+    if len(accumulator.sample_rows) < 3:
+        accumulator.sample_rows.append(dict(row))
+
+
+def _build_spec_parse_issues(
+    accumulators: dict[tuple[str, str], _SpecParseIssueAccumulator],
+) -> list[SpecParseIssue]:
+    issues: list[SpecParseIssue] = []
+    for accumulator in sorted(accumulators.values(), key=lambda item: (item.target_unit, item.normalized_text)):
+        issues.append(
+            SpecParseIssue(
+                raw_text=accumulator.raw_text,
+                normalized_text=accumulator.normalized_text,
+                target_unit=accumulator.target_unit,
+                resolved_value=_serialize_output_value(accumulator.resolved_value),
+                confidence=accumulator.confidence,
+                method=accumulator.method,
+                occurrence_count=accumulator.occurrence_count,
+                sample_rows=_serialize_rows_for_output(accumulator.sample_rows),
+                requires_confirmation=True,
+            )
+        )
+    return issues
 
 
 def _build_stats_only_explanations(
@@ -284,9 +739,12 @@ def _normalize_operation(operation: str) -> str:
 
 
 def _evaluate_derived_field(
-    logical_row: dict[str, Any], derived_field: DerivedField
+    logical_row: dict[str, Any],
+    derived_field: DerivedField,
+    spec_memory: dict[str, SpecMemoryEntry],
+    spec_rule_pack: SpecRulePack | None,
 ) -> tuple[Decimal, list[dict[str, Any]], list[_ResolvedOperand]]:
-    resolved_operands = [_resolve_operand(logical_row, operand) for operand in derived_field.operands]
+    resolved_operands = [_resolve_operand(logical_row, operand, spec_memory, spec_rule_pack) for operand in derived_field.operands]
     values = [operand.value for operand in resolved_operands]
     if derived_field.operation == "multiply":
         result = Decimal("1")
@@ -331,18 +789,45 @@ def _evaluate_derived_field(
     return result, explanation_rows, resolved_operands
 
 
-def _resolve_operand(logical_row: dict[str, Any], operand: OperandSpec) -> _ResolvedOperand:
+def _resolve_operand(
+    logical_row: dict[str, Any],
+    operand: OperandSpec,
+    spec_memory: dict[str, SpecMemoryEntry],
+    spec_rule_pack: SpecRulePack | None,
+) -> _ResolvedOperand:
     if operand.type == "field":
+        raw_value = logical_row.get(operand.field)
         return _ResolvedOperand(
-            value=_to_decimal(logical_row.get(operand.field)),
+            value=_to_decimal(raw_value),
             kind="field",
             label=operand.field or "字段",
             method="原始字段",
-            raw_value=logical_row.get(operand.field),
+            raw_value=raw_value,
             success=True,
         )
+
     if operand.type == "extract_number":
         raw_value = logical_row.get(operand.field)
+        spec_parse_result = None
+        if operand.parser_profile == "spec_quantity" and operand.target_unit:
+            normalized_text = parse_spec_quantity(raw_value, operand.target_unit, rule_pack=spec_rule_pack).normalized_text
+            memory_entry = spec_memory.get(build_spec_memory_key(normalized_text, operand.target_unit))
+            spec_parse_result = parse_spec_quantity(
+                raw_value,
+                operand.target_unit,
+                memory_entry=memory_entry,
+                rule_pack=spec_rule_pack,
+            )
+            return _ResolvedOperand(
+                value=spec_parse_result.value,
+                kind="extract_number",
+                label=operand.field or "字段",
+                method=_describe_spec_parse_method(spec_parse_result),
+                raw_value=raw_value,
+                success=spec_parse_result.success,
+                spec_parse_result=spec_parse_result,
+            )
+
         value, method, success = _extract_first_number(raw_value)
         return _ResolvedOperand(
             value=value,
@@ -352,6 +837,7 @@ def _resolve_operand(logical_row: dict[str, Any], operand: OperandSpec) -> _Reso
             raw_value=raw_value,
             success=success,
         )
+
     if operand.type == "literal":
         return _ResolvedOperand(
             value=_to_decimal(operand.value),
@@ -361,14 +847,29 @@ def _resolve_operand(logical_row: dict[str, Any], operand: OperandSpec) -> _Reso
             raw_value=operand.value,
             success=True,
         )
+
     raise ValueError(f"Unsupported operand type: {operand.type}")
+
+
+def _describe_spec_parse_method(result: SpecQuantityParseResult) -> str:
+    if result.method == "rule_pack_single":
+        return f"规则包: {result.rule_name or '单值规则'}"
+    if result.method == "rule_pack_sum":
+        return f"规则包: {result.rule_name or '求和规则'}"
+    return {
+        "dictionary": "记忆词典",
+        "unit_sum": "数量单位求和",
+        "unit_single": "数量单位",
+        "weak_unit": "弱匹配",
+        "unresolved": "未识别",
+    }.get(result.method, result.method)
 
 
 def _extract_first_number(value: Any) -> tuple[Decimal, str, bool]:
     if value is None:
         return Decimal("0"), "未识别", False
     if isinstance(value, (int, float)):
-        return _to_decimal(value), "原始数值", True
+        return _to_decimal(value), "原始数字", True
     text = str(value)
     quantity_match = _extract_quantity_number(text)
     if quantity_match is not None:
@@ -540,4 +1041,4 @@ def _format_display_value(value: Any) -> str:
         return _format_decimal_text(value)
     if isinstance(value, float):
         return _format_decimal_text(Decimal(str(value)))
-    return str(value)
+    return "" if value is None else str(value)

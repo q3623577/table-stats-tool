@@ -7,7 +7,13 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from table_stats_tool.models import AggregationMetric, DerivedField, FieldMapping, RuleDraftResponse
+from table_stats_tool.models import (
+    AggregationMetric,
+    DerivedField,
+    FieldMapping,
+    RuleDraftResponse,
+    SpecParseSuggestion,
+)
 from table_stats_tool.storage import LocalStorage
 
 AI_REQUEST_TIMEOUT_SECONDS = 120.0
@@ -58,12 +64,46 @@ class OpenAICompatibleAiService:
         columns: list[str],
         sample_rows: list[dict[str, Any]],
     ) -> RuleDraftResponse:
+        payload = self._request_json_object(
+            _build_rule_prompt(natural_language_request, columns, sample_rows),
+            system_prompt=(
+                "你是一个表格统计规则生成器。"
+                "只输出一个 JSON 对象，不要输出 Markdown 或额外解释。"
+                "逻辑字段名、分组维度、筛选字段、派生字段名、聚合字段引用优先使用中文业务名。"
+            ),
+        )
+
+        try:
+            rule = RuleDraftResponse.model_validate(payload)
+        except ValidationError as exc:
+            raise AIGenerationError("AI 返回的规则格式无法解析，请重试或更换模型。", status_code=502) from exc
+
+        normalized_rule = _normalize_rule_names(rule)
+        normalized_rule = _apply_pair_parser_defaults(normalized_rule)
+        normalized_rule.requires_confirmation = _requires_confirmation(normalized_rule)
+        return normalized_rule
+
+    def suggest_spec_quantity(self, raw_text: str, normalized_text: str, target_unit: str) -> SpecParseSuggestion:
+        payload = self._request_json_object(
+            _build_spec_quantity_prompt(raw_text, normalized_text, target_unit),
+            system_prompt=(
+                "你是一个商品规格数量解析助手。"
+                "只输出一个 JSON 对象。"
+                "如果无法稳定判断，resolved_value 设为 null，confidence 设为 none。"
+            ),
+        )
+
+        try:
+            return SpecParseSuggestion.model_validate(payload)
+        except ValidationError as exc:
+            raise AIGenerationError("AI 返回的规格解析建议格式无效。", status_code=502) from exc
+
+    def _request_json_object(self, prompt: str, system_prompt: str) -> dict[str, Any]:
         settings = self.storage.get_ai_settings()
         if not settings.base_url or not settings.api_key or not settings.model:
             raise ValueError("请先配置 AI 的 Base URL、API Key 和 Model")
 
         url = settings.base_url.rstrip("/") + "/chat/completions"
-        prompt = _build_prompt(natural_language_request, columns, sample_rows)
         try:
             response = httpx.post(
                 url,
@@ -76,43 +116,29 @@ class OpenAICompatibleAiService:
                     "temperature": 0.1,
                     "response_format": {"type": "json_object"},
                     "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "你是一个表格统计规则生成器。"
-                                "你只能输出一个 JSON 对象。"
-                                "逻辑字段名、分组维度、筛选字段、派生字段名、聚合字段引用优先使用中文业务名。"
-                                "当无法稳定确定中文业务名时，可以保留用户或样例中的字段显示名。"
-                                "不要输出 Markdown 或额外解释。"
-                            ),
-                        },
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": prompt},
                     ],
                 },
                 timeout=AI_REQUEST_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
-            payload = response.json()
-            content = payload["choices"][0]["message"]["content"]
-            rule_payload = json.loads(_strip_code_fence(content))
-            rule = RuleDraftResponse.model_validate(rule_payload)
+            response_payload = response.json()
+            content = response_payload["choices"][0]["message"]["content"]
+            return json.loads(_strip_code_fence(content))
         except httpx.TimeoutException as exc:
             raise AIGenerationError(
-                "AI 生成规则超时了。当前模型响应较慢，请稍后重试，或换用更快的模型。",
+                "AI 生成结果超时了。当前模型响应较慢，请稍后重试，或换用更快的模型。",
                 status_code=504,
             ) from exc
         except httpx.HTTPStatusError as exc:
             detail = exc.response.text.strip()[:500] if exc.response is not None else "unknown error"
             raise AIGenerationError(f"AI 接口调用失败：{detail}", status_code=502) from exc
-        except (KeyError, JSONDecodeError, ValidationError) as exc:
-            raise AIGenerationError("AI 返回的规则格式无法解析，请重试或更换模型。", status_code=502) from exc
-
-        normalized_rule = _normalize_rule_names(rule)
-        normalized_rule.requires_confirmation = _requires_confirmation(normalized_rule)
-        return normalized_rule
+        except (KeyError, JSONDecodeError) as exc:
+            raise AIGenerationError("AI 返回的 JSON 内容无法解析，请重试或更换模型。", status_code=502) from exc
 
 
-def _build_prompt(
+def _build_rule_prompt(
     natural_language_request: str,
     columns: list[str],
     sample_rows: list[dict[str, Any]],
@@ -150,6 +176,23 @@ def _build_prompt(
         f"用户需求: {natural_language_request}\n"
         f"列名: {json.dumps(columns, ensure_ascii=False)}\n"
         f"样例值: {json.dumps(sample_rows, ensure_ascii=False)}\n"
+        f"输出 JSON schema 示例: {json.dumps(schema, ensure_ascii=False)}"
+    )
+
+
+def _build_spec_quantity_prompt(raw_text: str, normalized_text: str, target_unit: str) -> str:
+    schema = {
+        "resolved_value": 2,
+        "confidence": "high|medium|low|none",
+        "reasoning": "简短说明",
+    }
+    return (
+        "请解析下面这个商品规格文本中的目标单位数量。\n"
+        "如果无法稳定判断，请把 resolved_value 设为 null，confidence 设为 none。\n"
+        "不要输出额外解释，只输出 JSON。\n"
+        f"原始文本: {raw_text}\n"
+        f"标准化文本: {normalized_text}\n"
+        f"目标单位: {target_unit}\n"
         f"输出 JSON schema 示例: {json.dumps(schema, ensure_ascii=False)}"
     )
 
@@ -201,6 +244,26 @@ def _normalize_rule_names(rule: RuleDraftResponse) -> RuleDraftResponse:
             "aggregations": normalized_aggregations,
         }
     )
+
+
+def _apply_pair_parser_defaults(rule: RuleDraftResponse) -> RuleDraftResponse:
+    normalized_derived_fields: list[DerivedField] = []
+    for derived_field in rule.derived_fields:
+        operands = []
+        for operand in derived_field.operands:
+            should_use_pair_parser = (
+                operand.type == "extract_number"
+                and operand.field == "商品规格"
+                and derived_field.name in {"销售双数", "双数"}
+            )
+            if should_use_pair_parser:
+                operands.append(
+                    operand.model_copy(update={"parser_profile": "spec_quantity", "target_unit": "双"})
+                )
+            else:
+                operands.append(operand)
+        normalized_derived_fields.append(derived_field.model_copy(update={"operands": operands}))
+    return rule.model_copy(update={"derived_fields": normalized_derived_fields})
 
 
 def _remap_name(name: str | None, alias_map: dict[str, str]) -> str | None:

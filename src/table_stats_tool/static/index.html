@@ -55,7 +55,6 @@
               <button id="uploadButton">上传并预览</button>
               <p id="uploadStatus" class="muted"></p>
             </article>
-
             <article class="panel inner-panel">
               <h3>AI 设置</h3>
               <label>Base URL<input id="baseUrlInput" placeholder="https://api.example.com/v1"></label>
@@ -69,6 +68,7 @@
           <article class="panel inner-panel">
             <h3>数据预览</h3>
             <div id="previewColumns" class="pill-row"></div>
+            <p id="previewMeta" class="muted"></p>
             <div class="table-wrap">
               <table id="previewTable"></table>
             </div>
@@ -186,18 +186,117 @@
         </section>
 
         <section class="wizard-step" data-step="validation">
+          <div class="validation-grid">
+            <article class="panel inner-panel">
+              <h3>导出设置</h3>
+              <div class="extract-template-panel">
+                <div class="editor-grid extract-template-grid">
+                  <label>提取模板
+                    <select id="extractTemplateSelect"></select>
+                  </label>
+                  <label>模板名称
+                    <input id="extractTemplateNameInput" placeholder="例如：对账提取列">
+                  </label>
+                  <label class="toggle">记住并自动套用
+                    <input id="extractTemplateRememberInput" type="checkbox" checked>
+                  </label>
+                </div>
+                <div class="button-row extract-template-actions">
+                  <button id="applyExtractTemplateButton" type="button" class="ghost">套用提取模板</button>
+                  <button id="saveExtractTemplateButton" type="button">另存为提取模板</button>
+                  <button id="renameExtractTemplateButton" type="button" class="ghost">重命名</button>
+                  <button id="deleteExtractTemplateButton" type="button" class="ghost">删除</button>
+                </div>
+                <p id="extractTemplateStatus" class="muted"></p>
+              </div>
+              <div class="editor-grid">
+                <label>导出内容
+                  <select id="exportModeSelect">
+                    <option value="summary_with_extract">统计结果 + 提取表</option>
+                    <option value="summary_only">仅统计结果</option>
+                    <option value="extract_only">仅提取表</option>
+                  </select>
+                </label>
+                <label>提取行范围
+                  <select id="extractRowScopeSelect">
+                    <option value="matched_only">按筛选后行</option>
+                    <option value="all_rows">全部原始行</option>
+                  </select>
+                </label>
+              </div>
+              <div>
+                <p class="muted">补充字段会追加到自动识别的涉及字段后面，不参与统计。</p>
+                <div class="extract-editor-grid">
+                  <section class="extract-pane">
+                    <div class="extract-pane-header">
+                      <h4>可用字段</h4>
+                      <p class="muted">左侧只负责勾选启用，勾选后会自动出现在右侧。</p>
+                    </div>
+                    <div id="extractFieldChoices" class="extract-field-pool scroll-panel"></div>
+                  </section>
+                  <section class="extract-pane">
+                    <div class="extract-pane-header">
+                      <h4>已选字段</h4>
+                      <p class="muted">右侧拖拽调整顺序，修改标题后会直接用于预览和导出。</p>
+                    </div>
+                    <div id="selectedExtractFields" class="selected-extract-fields scroll-panel"></div>
+                  </section>
+                </div>
+              </div>
+            </article>
+            <details id="extractPreviewSection" class="panel inner-panel collapsible-section">
+              <!-- 提取设置概览 可用字段 已选字段 -->
+              <summary><span id="extractPreviewSectionTitle">提取设置概览</span></summary>
+              <div class="collapsible-body">
+                <p id="extractPreviewSummary" class="muted"></p>
+                <div class="pill-block">
+                  <strong>已选字段</strong>
+                  <div id="extractAutoFields" class="pill-row"></div>
+                </div>
+                <div class="pill-block">
+                  <strong>缺失或未入模板字段</strong>
+                  <div id="extractExtraFields" class="pill-row"></div>
+                </div>
+                <div class="table-wrap scroll-panel table-scroll">
+                  <p id="extractPreviewMeta" class="muted"></p>
+                  <table id="extractPreviewTable"></table>
+                </div>
+              </div>
+            </details>
+          </div>
+
           <div class="button-row">
             <button id="validateButton">执行前检查</button>
             <button id="executeButton">执行并导出</button>
           </div>
           <p id="executeStatus" class="muted"></p>
+          <p id="validationSummary" class="muted"></p>
 
           <div class="validation-grid">
-            <article class="panel inner-panel">
+            <details id="specIssueSection" class="panel inner-panel collapsible-section" open>
+              <summary><span id="specIssueSectionTitle">规格解析问题</span></summary>
+              <div class="collapsible-body">
+                <p class="muted">低置信或未识别的规格文本会按唯一文本聚合展示，可直接确认后写入本地记忆。</p>
+                <div id="specIssueToolbar" class="spec-issue-toolbar">
+                  <p id="specIssueToolbarSummary" class="muted">当前没有待确认项。</p>
+                  <div class="button-row spec-issue-toolbar-actions">
+                    <button id="specIssueBulkApplyAiButton" type="button">应用全部可用 AI 建议</button>
+                    <button id="specIssueBulkApplySelectedAiButton" type="button" class="ghost">对所选应用 AI 建议</button>
+                    <button id="specIssueBulkConfirmCurrentButton" type="button" class="ghost">对所选确认当前值</button>
+                    <button id="specIssueBulkSaveManualButton" type="button" class="ghost">保存所选手动值</button>
+                  </div>
+                </div>
+                <div id="specIssueList" class="stack scroll-panel spec-issue-scroll"></div>
+              </div>
+            </details>
+          </div>
+
+          <div class="validation-grid">
+            <article id="blockingIssuesSection" class="panel inner-panel">
               <h3>阻断错误</h3>
               <ul id="blockingIssues" class="issue-list"></ul>
             </article>
-            <article class="panel inner-panel">
+            <article id="warningIssuesSection" class="panel inner-panel">
               <h3>警告提示</h3>
               <ul id="warningIssues" class="issue-list"></ul>
             </article>
@@ -208,27 +307,36 @@
               <h3>执行概况</h3>
               <div id="validationStats" class="stats-grid"></div>
             </article>
-            <article class="panel inner-panel">
-              <h3>结果预览</h3>
-              <div class="table-wrap">
-                <table id="validationSummaryTable"></table>
+            <details id="validationSummarySection" class="panel inner-panel collapsible-section">
+              <summary><span id="validationSummarySectionTitle">结果预览</span></summary>
+              <div class="collapsible-body">
+                <div class="table-wrap scroll-panel table-scroll">
+                  <p id="validationSummaryMeta" class="muted"></p>
+                  <table id="validationSummaryTable"></table>
+                </div>
               </div>
-            </article>
+            </details>
           </div>
 
           <div class="validation-grid">
-            <article class="panel inner-panel">
-              <h3>命中样例</h3>
-              <div class="table-wrap">
-                <table id="validationPreviewTable"></table>
+            <details id="validationPreviewSection" class="panel inner-panel collapsible-section">
+              <summary><span id="validationPreviewSectionTitle">命中样例</span></summary>
+              <div class="collapsible-body">
+                <div class="table-wrap scroll-panel table-scroll">
+                  <p id="validationPreviewMeta" class="muted"></p>
+                  <table id="validationPreviewTable"></table>
+                </div>
               </div>
-            </article>
-            <article class="panel inner-panel">
-              <h3>派生字段解释</h3>
-              <div class="table-wrap">
-                <table id="validationDerivedTable"></table>
+            </details>
+            <details id="validationDerivedSection" class="panel inner-panel collapsible-section">
+              <summary><span id="validationDerivedSectionTitle">派生字段解释</span></summary>
+              <div class="collapsible-body">
+                <div class="table-wrap scroll-panel table-scroll">
+                  <p id="validationDerivedMeta" class="muted"></p>
+                  <table id="validationDerivedTable"></table>
+                </div>
               </div>
-            </article>
+            </details>
           </div>
 
           <div class="step-actions">
